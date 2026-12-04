@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 
 import '../auth/auth_navigation.dart';
 import '../shared/app_shell.dart';
@@ -177,6 +178,8 @@ class _VoucherRecord {
   final String comment;
   final List<_LineItemRecord> lines;
   final bool hasPendingCashCheck;
+  final bool automaticFolio;
+  final String? creationRequestId;
 
   const _VoucherRecord({
     this.id,
@@ -190,6 +193,8 @@ class _VoucherRecord {
     required this.comment,
     required this.lines,
     this.hasPendingCashCheck = false,
+    this.automaticFolio = false,
+    this.creationRequestId,
   });
 
   double get total => lines.fold<double>(
@@ -790,32 +795,12 @@ class _MenudeoDepositsExpensesPageState
         }
       }
 
-      var nextExpenseSequence = _expenseFolioSequence;
-      var nextDepositSequence = math.max(
-        _depositFolioSequence,
-        _kDepositFolioStart,
-      );
       final mappedRows = vouchers
           .map((row) {
             final folio = (row['folio'] ?? '').toString();
             final type = ((row['voucher_type'] ?? '').toString() == 'deposit')
                 ? _VoucherType.deposit
                 : _VoucherType.expense;
-            final numericFolio = int.tryParse(
-              folio.replaceAll(RegExp(r'[^0-9]'), ''),
-            );
-            if (numericFolio != null) {
-              if (type == _VoucherType.deposit) {
-                if (numericFolio >= 250 && numericFolio < 1000) {
-                  nextDepositSequence = math.max(
-                    nextDepositSequence,
-                    numericFolio,
-                  );
-                }
-              } else if (numericFolio > nextExpenseSequence) {
-                nextExpenseSequence = numericFolio;
-              }
-            }
             final rawDate = DateTime.tryParse(
               (row['voucher_date'] ?? '').toString(),
             );
@@ -846,8 +831,6 @@ class _MenudeoDepositsExpensesPageState
         _rows
           ..clear()
           ..addAll(mappedRows);
-        _expenseFolioSequence = nextExpenseSequence;
-        _depositFolioSequence = nextDepositSequence;
         _loadingRows = false;
       });
       _scheduleInitialVoucherOpen();
@@ -866,48 +849,19 @@ class _MenudeoDepositsExpensesPageState
     }
   }
 
-  int _sequenceFloorForType(_VoucherType type) {
-    return type == _VoucherType.deposit
-        ? _kDepositFolioStart
-        : _kExpenseFolioStart;
-  }
-
   int _sequenceValueForType(_VoucherType type) {
     return type == _VoucherType.deposit
         ? _depositFolioSequence
         : _expenseFolioSequence;
   }
 
-  int _normalizeSequenceForType(_VoucherType type, int? candidate) {
-    final floor = _sequenceFloorForType(type);
-    return math.max(candidate ?? floor, floor);
-  }
-
   Future<int> _fetchLatestVoucherSequence(_VoucherType type) async {
-    final voucherType = type == _VoucherType.deposit ? 'deposit' : 'expense';
-    final rows = await _supa
-        .from('vw_men_cash_vouchers_grid')
-        .select('folio,folio_sort')
-        .eq('voucher_type', voucherType)
-        .order('folio_sort', ascending: false)
-        .order('folio', ascending: false)
-        .limit(type == _VoucherType.deposit ? 200 : 20);
-    int? numeric;
-    for (final row in (rows as List).cast<Map<String, dynamic>>()) {
-      final candidate =
-          (row['folio_sort'] as num?)?.toInt() ??
-          int.tryParse(
-            (row['folio'] ?? '').toString().replaceAll(RegExp(r'[^0-9]'), ''),
-          );
-      if (candidate == null) continue;
-      if (type == _VoucherType.deposit &&
-          (candidate < _kDepositFolioStart || candidate >= 1000)) {
-        continue;
-      }
-      numeric = candidate;
-      break;
-    }
-    return _normalizeSequenceForType(type, numeric);
+    // The preview skips every issued number, including deleted vouchers.
+    final next = await _supa.rpc(
+      'men_next_cash_voucher_folio',
+      params: {'p_voucher_type': type.name},
+    );
+    return int.parse(next.toString()) - 1;
   }
 
   Future<void> _syncVoucherSequences() async {
@@ -918,8 +872,8 @@ class _MenudeoDepositsExpensesPageState
       ]);
       if (!mounted) return;
       setState(() {
-        _expenseFolioSequence = results[0];
-        _depositFolioSequence = results[1];
+        _expenseFolioSequence = math.max(_expenseFolioSequence, results[0]);
+        _depositFolioSequence = math.max(_depositFolioSequence, results[1]);
       });
     } catch (_) {
       // Keep the current in-memory fallback if the quick sequence lookup fails.
@@ -927,19 +881,15 @@ class _MenudeoDepositsExpensesPageState
   }
 
   Future<void> _refreshSequenceForType(_VoucherType type) async {
-    try {
-      final latest = await _fetchLatestVoucherSequence(type);
-      if (!mounted) return;
-      setState(() {
-        if (type == _VoucherType.deposit) {
-          _depositFolioSequence = latest;
-        } else {
-          _expenseFolioSequence = latest;
-        }
-      });
-    } catch (_) {
-      // Fall back to the last known in-memory sequence.
-    }
+    final latest = await _fetchLatestVoucherSequence(type);
+    if (!mounted) return;
+    setState(() {
+      if (type == _VoucherType.deposit) {
+        _depositFolioSequence = math.max(_depositFolioSequence, latest);
+      } else {
+        _expenseFolioSequence = math.max(_expenseFolioSequence, latest);
+      }
+    });
   }
 
   void _scheduleInitialVoucherOpen() {
@@ -1545,45 +1495,18 @@ class _MenudeoDepositsExpensesPageState
             details.contains('voucher_type'));
   }
 
-  Future<String?> _fetchOpenCashCutId() async {
-    final rows = await _supa
-        .from('men_cash_cuts')
-        .select('id')
-        .isFilter('closed_at', null)
-        .order('opened_at', ascending: false)
-        .limit(1);
-    final parsed = (rows as List).cast<Map<String, dynamic>>();
-    if (parsed.isEmpty) return null;
-    final id = (parsed.first['id'] ?? '').toString().trim();
-    return id.isEmpty ? null : id;
-  }
-
   Future<_VoucherRecord> _persistVoucher(_VoucherRecord record) async {
     try {
-      if (await _hasConflictingVoucherFolio(record)) {
+      if ((record.id?.isNotEmpty ?? false) &&
+          await _hasConflictingVoucherFolio(record)) {
         throw Exception(
           'Ya existe un ${record.type == _VoucherType.deposit ? 'depósito' : 'gasto'} con el folio ${record.folio}.',
         );
       }
-      String? openCashCutId;
-      if ((record.id ?? '').isEmpty) {
-        openCashCutId = await _fetchOpenCashCutId();
-        if (openCashCutId == null) {
-          throw Exception(
-            'No hay una caja abierta en Menudeo. Abre caja antes de guardar depósitos o gastos.',
-          );
-        }
-      }
-      final cashCutPayload = openCashCutId == null
-          ? null
-          : <String, dynamic>{'cash_cut_id': openCashCutId};
       final payload = <String, dynamic>{
         'voucher_date': _uiDateToIso(record.date),
-        'folio': record.folio,
-        'voucher_type': record.type == _VoucherType.deposit
-            ? 'deposit'
-            : 'expense',
-        ...?cashCutPayload,
+        'folio': record.automaticFolio ? null : record.folio,
+        'voucher_type': record.type.name,
         'person_catalog_id': record.personCatalogId,
         'person_label': record.person,
         'person_label_snapshot': record.person,
@@ -1594,14 +1517,41 @@ class _MenudeoDepositsExpensesPageState
         'total_amount': record.total,
       };
 
+      final linesPayload = <Map<String, dynamic>>[
+        for (var i = 0; i < record.lines.length; i++)
+          <String, dynamic>{
+            'line_order': i + 1,
+            'concept_catalog_id': record.lines[i].conceptId,
+            'concept': record.lines[i].concept,
+            'concept_label_snapshot': record.lines[i].concept,
+            'unit': record.lines[i].unit,
+            'quantity': record.lines[i].quantity,
+            'company': record.lines[i].company,
+            'driver': record.lines[i].driver,
+            'destination': record.lines[i].destination,
+            'subconcept': record.lines[i].subconcept,
+            'subconcept_snapshot': record.lines[i].subconcept,
+            'mode': record.lines[i].mode,
+            'mode_snapshot': record.lines[i].mode,
+            'amount': double.tryParse(record.lines[i].amount) ?? 0,
+            'comment': record.lines[i].comment,
+          },
+      ];
       String voucherId = record.id ?? '';
+      var savedFolio = record.folio;
       if (voucherId.isEmpty) {
-        final inserted = await _supa
-            .from('men_cash_vouchers')
-            .insert(payload)
-            .select('id')
-            .single();
-        voucherId = (inserted['id'] ?? '').toString();
+        // Allocate the folio, header and lines together. Reusing this request ID
+        // after a lost response returns the original voucher, without inserting.
+        final inserted = await _supa.rpc(
+          'men_create_cash_voucher',
+          params: {
+            'p_request_id': record.creationRequestId,
+            'p_voucher': payload,
+            'p_lines': linesPayload,
+          },
+        );
+        voucherId = inserted['id'] as String;
+        savedFolio = inserted['folio'] as String;
       } else {
         await _supa
             .from('men_cash_vouchers')
@@ -1611,56 +1561,17 @@ class _MenudeoDepositsExpensesPageState
             .from('men_cash_voucher_lines')
             .delete()
             .eq('voucher_id', voucherId);
-      }
-
-      if (record.lines.isNotEmpty) {
-        final linesPayload = <Map<String, dynamic>>[];
-        for (var i = 0; i < record.lines.length; i++) {
-          final line = record.lines[i];
-          linesPayload.add(<String, dynamic>{
-            'voucher_id': voucherId,
-            'line_order': i + 1,
-            'concept_catalog_id': line.conceptId,
-            'concept': line.concept,
-            'concept_label_snapshot': line.concept,
-            'unit': line.unit,
-            'quantity': line.quantity,
-            'company': line.company,
-            'driver': line.driver,
-            'destination': line.destination,
-            'subconcept': line.subconcept,
-            'subconcept_snapshot': line.subconcept,
-            'mode': line.mode,
-            'mode_snapshot': line.mode,
-            'amount': double.tryParse(line.amount) ?? 0,
-            'comment': line.comment,
-          });
+        if (linesPayload.isNotEmpty) {
+          await _supa.from('men_cash_voucher_lines').insert([
+            for (final line in linesPayload) {...line, 'voucher_id': voucherId},
+          ]);
         }
-        await _supa.from('men_cash_voucher_lines').insert(linesPayload);
-      }
-      final savedNumericFolio = int.tryParse(
-        record.folio.replaceAll(RegExp(r'[^0-9]'), ''),
-      );
-      if (savedNumericFolio != null && mounted) {
-        setState(() {
-          if (record.type == _VoucherType.deposit) {
-            _depositFolioSequence = math.max(
-              _depositFolioSequence,
-              math.max(savedNumericFolio, _kDepositFolioStart),
-            );
-          } else {
-            _expenseFolioSequence = math.max(
-              _expenseFolioSequence,
-              math.max(savedNumericFolio, _kExpenseFolioStart),
-            );
-          }
-        });
       }
       return _VoucherRecord(
         id: voucherId,
         personCatalogId: record.personCatalogId,
         rubricCatalogId: record.rubricCatalogId,
-        folio: record.folio,
+        folio: savedFolio,
         date: record.date,
         type: record.type,
         person: record.person,
@@ -1683,10 +1594,23 @@ class _MenudeoDepositsExpensesPageState
 
   Future<void> _openVoucherDialog({_VoucherRecord? initial, int? index}) async {
     if (initial == null) {
-      await Future.wait<void>([
-        _refreshSequenceForType(_VoucherType.expense),
-        _refreshSequenceForType(_VoucherType.deposit),
-      ]);
+      try {
+        await Future.wait<void>([
+          _refreshSequenceForType(_VoucherType.expense),
+          _refreshSequenceForType(_VoucherType.deposit),
+        ]);
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'No se pudo consultar el consecutivo de Menudeo: $error',
+            ),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
       if (!mounted) return;
     }
     final pageContext = context;
@@ -3186,6 +3110,7 @@ class _VoucherEditorDialogState extends State<_VoucherEditorDialog> {
   String _rubricCatalogId = '';
   String _rubric = '';
   String? _persistedVoucherId;
+  final String _creationRequestId = const Uuid().v4();
   bool _draftPersisted = false;
   bool _saving = false;
   bool _printing = false;
@@ -3278,6 +3203,10 @@ class _VoucherEditorDialogState extends State<_VoucherEditorDialog> {
       personCatalogId: _personCatalogId,
       rubricCatalogId: _rubricCatalogId,
       folio: _folioC.text.trim(),
+      automaticFolio:
+          !_draftPersisted &&
+          _folioC.text.trim() == _suggestedFolioForType(_type),
+      creationRequestId: _creationRequestId,
       date: _dateC.text.trim(),
       type: _type,
       person: _person.trim().toUpperCase(),
@@ -3497,6 +3426,7 @@ class _VoucherEditorDialogState extends State<_VoucherEditorDialog> {
     required bool closeAfterSave,
     required bool printAfterSave,
   }) async {
+    if (_saving) return;
     final draft = _buildDraftRecord();
     if (draft == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3515,6 +3445,7 @@ class _VoucherEditorDialogState extends State<_VoucherEditorDialog> {
       if (!mounted) return;
       setState(() {
         _persistedVoucherId = saved.id;
+        _folioC.text = saved.folio;
         _draftPersisted = true;
       });
       if (printAfterSave) {

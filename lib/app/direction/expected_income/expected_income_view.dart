@@ -18,6 +18,7 @@ import '../../shared/utils/file_download_save.dart';
 import '../direction_shipments_store.dart';
 import '../direction_theme.dart';
 import '../operating_program/operating_program_models.dart';
+import 'expected_income_collection_report.dart';
 import 'expected_income_engine.dart';
 import 'expected_income_forms.dart';
 import 'expected_income_models.dart';
@@ -56,6 +57,7 @@ class _ExpectedIncomeViewState extends State<ExpectedIncomeView> {
   DirectionShipmentPlanningBundle? _reference;
   Timer? _timer;
   bool _loading = false, _editing = false, _exporting = false;
+  bool _showDetails = false;
   bool _exportFailed = false;
   String? _exportMessage;
   bool get _busy => _editing || _exporting || widget.referenceError != null;
@@ -445,12 +447,19 @@ class _ExpectedIncomeViewState extends State<ExpectedIncomeView> {
       );
     }
     final data = _data!;
+    final now = _now;
     final projection = projectExpectedIncome(
       bundle: _reference ?? widget.bundle,
       data: data,
-      now: _now,
+      now: now,
     );
     final week = widget.bundle.weekStartDate;
+    final collections = ExpectedIncomeCollectionReport(
+      projection: projection,
+      sourceCollections: data.collections,
+      week: week,
+      generatedAt: now,
+    );
     final rows = [...projection.rows]
       ..sort((a, b) {
         final date = b.shipment.shipDate.compareTo(a.shipment.shipDate);
@@ -459,7 +468,7 @@ class _ExpectedIncomeViewState extends State<ExpectedIncomeView> {
     _navigation.configure(
       insertColumnCount: 0,
       gridColumnCount: 1,
-      rowCount: rows.length,
+      rowCount: _showDetails ? rows.length : 0,
     );
     return incomeThemed(
       context,
@@ -468,7 +477,9 @@ class _ExpectedIncomeViewState extends State<ExpectedIncomeView> {
         onEscape: () => setState(_selection.clear),
         onConfirm: () {
           final index = _navigation.active.rowIndex;
-          if (index >= 0 && index < rows.length) unawaited(_link(rows[index]));
+          if (_showDetails && index >= 0 && index < rows.length) {
+            unawaited(_link(rows[index]));
+          }
         },
         onNavigated: (position) {
           if (position.rowIndex < 0 || position.rowIndex >= rows.length) return;
@@ -555,183 +566,218 @@ class _ExpectedIncomeViewState extends State<ExpectedIncomeView> {
               const SizedBox(height: 12),
               if (_exportMessage != null)
                 _text(_exportMessage!, warning: _exportFailed),
-              _text(
-                'Flujo esperado en MXN: cobros de embarques y Ventas Mayoreo + disposición posible de El Palomar en la semana consultada.',
-              ),
               if (_error != null)
                 _text(
                   '$_error Se conserva la última lectura; los importes pueden estar desactualizados.',
                   warning: true,
                 ),
               const SizedBox(height: 12),
-              LayoutBuilder(
-                builder: (context, constraints) => Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    for (final bucket in [
-                      ('Esta semana', projection.current),
-                      ('Próxima semana', projection.next),
-                      ('Posterior', projection.later),
-                    ])
-                      SizedBox(
-                        width: constraints.maxWidth >= 900
-                            ? (constraints.maxWidth - 24) / 3
-                            : constraints.maxWidth,
-                        child: _bucket(
-                          bucket.$1,
-                          bucket.$2,
-                          palomar: identical(bucket.$2, projection.current)
-                              ? projection.palomar
-                              : null,
-                        ),
-                      ),
-                  ],
-                ),
+              _bucket(
+                'Esta semana',
+                projection.current,
+                palomar: projection.palomar,
               ),
               const SizedBox(height: 12),
               _panel(
-                'Origen y certeza del ingreso',
-                Wrap(
-                  spacing: 28,
-                  runSpacing: 12,
-                  children: [
-                    _metric('Valor de los embarques', projection.generated),
-                    _metric('Por embarcar', projection.projected),
-                    _metric('Embarcado / por cobrar', projection.committed),
-                    _metric('Cobrado de estos embarques', projection.collected),
-                    if (projection.palomar.availableDraw > 0)
-                      _metric(
-                        'Financiamiento · El Palomar',
-                        projection.palomar.availableDraw,
-                      ),
-                    if (projection.undated.total > 0)
-                      _metric(
-                        'Sin fecha o clasificación',
-                        projection.undated.total,
-                      ),
-                    if (projection.overdue.total > 0)
-                      _metric(
-                        'Fecha anterior a esta semana',
-                        projection.overdue.total,
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              _panel(
-                'Calendario del flujo esperado',
-                Wrap(
-                  spacing: 20,
-                  runSpacing: 12,
-                  children: [
-                    for (var d = 0; d < 7; d++)
-                      _metric(
-                        '${const ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'][d]} ${week.add(Duration(days: d)).day}',
-                        projection
-                                .timeline[incomeDay(
-                                  week.add(Duration(days: d)),
-                                )]
-                                ?.total ??
-                            0,
-                      ),
-                    _metric('Próxima semana', projection.next.total),
-                    if (projection.palomar.undatedDraw > 0)
-                      _metric(
-                        'Sin fecha · El Palomar',
-                        projection.palomar.undatedDraw,
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              _panel(
-                'Embarques que generan el flujo',
+                'Cobros por ventas de esta semana',
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _text(
-                      'Vincula una venta para consultar sus datos reales y cobros. Edita fechas y cantidades en Embarques.',
+                    _collectionGroup(
+                      'Cobranza de la semana',
+                      collections.receivables,
                     ),
-                    const SizedBox(height: 10),
-                    if (rows.isEmpty)
-                      _text(
-                        'No hay embarques de pacas de cartón guardados para esta semana.',
-                      ),
-                    if (rows.isNotEmpty) _table(rows),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              _panel(
-                'Disponibilidad de material',
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _text(data.productionSource),
-                    const SizedBox(height: 8),
-                    for (final material in programMaterials)
-                      _availability(material, projection, data),
-                    _text(
-                      'El turno noche queda disponible al día siguiente. La producción pendiente no genera ingreso por sí sola.',
+                    _collectionGroup(
+                      'Cobros sujetos a embarque',
+                      collections.expected,
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 12),
-              _panel(
-                'Concentración del flujo esperado',
-                Wrap(
-                  spacing: 28,
-                  runSpacing: 12,
-                  children: [
-                    _groups('Por cliente / fuente', projection.byClient),
-                    _groups('Por material · ventas', projection.byMaterial),
-                  ],
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () => setState(() => _showDetails = !_showDetails),
+                  icon: Icon(
+                    _showDetails ? Icons.expand_less : Icons.expand_more,
+                  ),
+                  label: Text(
+                    _showDetails
+                        ? 'Ocultar detalle operativo'
+                        : 'Ver detalle operativo',
+                  ),
                 ),
               ),
-              const SizedBox(height: 12),
-              _collections(projection.collections),
-              const SizedBox(height: 12),
-              _palomar(projection.palomar, data),
-              const SizedBox(height: 12),
-              _panel(
-                'Riesgos para el ingreso',
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final warning in projection.warnings)
-                      _text(warning, warning: true),
-                    for (final collection in projection.collections.where(
-                      (c) => c.dueDate.isBefore(incomeDay(_now)),
-                    ))
-                      _text(
-                        '${collection.client} · ${collection.document}: cobranza vencida desde ${programDate(collection.dueDate)} por ${_money(collection.pendingCents)}.',
-                        warning: true,
-                      ),
-                    for (final row in rows.where((r) => r.risks.isNotEmpty))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: _text(
-                          '${programDate(row.shipment.shipDate)} · ${row.shipment.clientName} · ${incomeMaterialName(row.shipment.materialCode)}: ${row.risks.join(' ')}',
-                          warning: row.missingBales > 0,
+              if (_showDetails) ...[
+                const SizedBox(height: 12),
+                LayoutBuilder(
+                  builder: (context, constraints) => Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      for (final bucket in [
+                        ('Próxima semana', projection.next),
+                        ('Posterior', projection.later),
+                      ])
+                        SizedBox(
+                          width: constraints.maxWidth >= 900
+                              ? (constraints.maxWidth - 12) / 2
+                              : constraints.maxWidth,
+                          child: _bucket(bucket.$1, bucket.$2),
                         ),
-                      ),
-                    if (projection.palomar.toCover > 0)
-                      _text(
-                        'El Palomar: faltan ${_money(projection.palomar.toCover)} para cubrir la cuenta.',
-                        warning: true,
-                      ),
-                    if (projection.warnings.isEmpty &&
-                        rows.every((r) => r.risks.isEmpty) &&
-                        projection.collections.every(
-                          (c) => !c.dueDate.isBefore(incomeDay(_now)),
-                        ) &&
-                        projection.palomar.toCover == 0)
-                      _text('Sin riesgos detectados en los datos consultados.'),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
+                const SizedBox(height: 12),
+                _panel(
+                  'Origen y certeza del ingreso',
+                  Wrap(
+                    spacing: 28,
+                    runSpacing: 12,
+                    children: [
+                      _metric('Valor de los embarques', projection.generated),
+                      _metric('Por embarcar', projection.projected),
+                      _metric('Embarcado / por cobrar', projection.committed),
+                      _metric(
+                        'Cobrado de estos embarques',
+                        projection.collected,
+                      ),
+                      if (projection.palomar.availableDraw > 0)
+                        _metric(
+                          'Financiamiento · El Palomar',
+                          projection.palomar.availableDraw,
+                        ),
+                      if (projection.undated.total > 0)
+                        _metric(
+                          'Sin fecha o clasificación',
+                          projection.undated.total,
+                        ),
+                      if (projection.overdue.total > 0)
+                        _metric(
+                          'Fecha anterior a esta semana',
+                          projection.overdue.total,
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _panel(
+                  'Calendario del flujo esperado',
+                  Wrap(
+                    spacing: 20,
+                    runSpacing: 12,
+                    children: [
+                      for (var d = 0; d < 7; d++)
+                        _metric(
+                          '${const ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'][d]} ${week.add(Duration(days: d)).day}',
+                          projection
+                                  .timeline[incomeDay(
+                                    week.add(Duration(days: d)),
+                                  )]
+                                  ?.total ??
+                              0,
+                        ),
+                      _metric('Próxima semana', projection.next.total),
+                      if (projection.palomar.undatedDraw > 0)
+                        _metric(
+                          'Sin fecha · El Palomar',
+                          projection.palomar.undatedDraw,
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _panel(
+                  'Embarques que generan el flujo',
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _text(
+                        'Vincula una venta para consultar sus datos reales y cobros. Edita fechas y cantidades en Embarques.',
+                      ),
+                      const SizedBox(height: 10),
+                      if (rows.isEmpty)
+                        _text(
+                          'No hay embarques de pacas de cartón guardados para esta semana.',
+                        ),
+                      if (rows.isNotEmpty) _table(rows),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _panel(
+                  'Disponibilidad de material',
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _text(data.productionSource),
+                      const SizedBox(height: 8),
+                      for (final material in programMaterials)
+                        _availability(material, projection, data),
+                      _text(
+                        'El turno noche queda disponible al día siguiente. La producción pendiente no genera ingreso por sí sola.',
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _panel(
+                  'Concentración del flujo esperado',
+                  Wrap(
+                    spacing: 28,
+                    runSpacing: 12,
+                    children: [
+                      _groups('Por cliente / fuente', projection.byClient),
+                      _groups('Por material · ventas', projection.byMaterial),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _collections(projection.collections),
+                const SizedBox(height: 12),
+                _palomar(projection.palomar, data),
+                const SizedBox(height: 12),
+                _panel(
+                  'Riesgos para el ingreso',
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final warning in projection.warnings)
+                        _text(warning, warning: true),
+                      for (final collection in projection.collections.where(
+                        (c) => c.dueDate.isBefore(incomeDay(_now)),
+                      ))
+                        _text(
+                          '${collection.client} · ${collection.document}: cobranza vencida desde ${programDate(collection.dueDate)} por ${_money(collection.pendingCents)}.',
+                          warning: true,
+                        ),
+                      for (final row in rows.where((r) => r.risks.isNotEmpty))
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _text(
+                            '${programDate(row.shipment.shipDate)} · ${row.shipment.clientName} · ${incomeMaterialName(row.shipment.materialCode)}: ${row.risks.join(' ')}',
+                            warning: row.missingBales > 0,
+                          ),
+                        ),
+                      if (projection.palomar.toCover > 0)
+                        _text(
+                          'El Palomar: faltan ${_money(projection.palomar.toCover)} para cubrir la cuenta.',
+                          warning: true,
+                        ),
+                      if (projection.warnings.isEmpty &&
+                          rows.every((r) => r.risks.isEmpty) &&
+                          projection.collections.every(
+                            (c) => !c.dueDate.isBefore(incomeDay(_now)),
+                          ) &&
+                          projection.palomar.toCover == 0)
+                        _text(
+                          'Sin riesgos detectados en los datos consultados.',
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -1098,6 +1144,33 @@ class _ExpectedIncomeViewState extends State<ExpectedIncomeView> {
     );
   }
 
+  Widget _collectionGroup(String title, List<IncomeCollectionPrintRow> rows) {
+    final total = rows.fold<int>(0, (sum, row) => sum + row.pendingCents);
+    if (rows.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: _text('$title · Sin cobros previstos'),
+      );
+    }
+    return ExpansionTile(
+      key: PageStorageKey('$title-${widget.bundle.weekStartDate}'),
+      tilePadding: EdgeInsets.zero,
+      title: Text(title, style: const TextStyle(color: kDirectionSurfaceText)),
+      subtitle: _text(
+        '${rows.length} ${rows.length == 1 ? 'cobro' : 'cobros'} · ${_money(total)}',
+      ),
+      children: [
+        for (final row in rows)
+          ListTile(
+            title: _text('${row.client} · ${_money(row.pendingCents)}'),
+            subtitle: _text(
+              '${programDate(row.date)} · ${row.document} · ${row.material} · ${row.type} · ${row.status}',
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _groups(String title, Map<String, int> groups) {
     final entries = groups.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
@@ -1118,7 +1191,7 @@ class _ExpectedIncomeViewState extends State<ExpectedIncomeView> {
   }) => KeyedSubtree(
     key: ValueKey('income-bucket-$label'),
     child: _panel(
-      label,
+      palomar == null ? label : 'Flujo previsto de esta semana',
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1131,12 +1204,7 @@ class _ExpectedIncomeViewState extends State<ExpectedIncomeView> {
             ),
           ),
           const SizedBox(height: 10),
-          for (final type in ['EFECTIVO', 'FISCAL', 'MIXTO'])
-            _text(
-              '${type == 'MIXTO' ? 'Por distribuir' : type}: ${_money(total.byType[type] ?? 0)}',
-            ),
           if (palomar != null) ...[
-            const Divider(),
             _text('Cobros por ventas: ${_money(total.salesTotal)}'),
             _text('Disposición El Palomar: ${_money(total.financingTotal)}'),
             if (palomar.availableDraw > 0)
@@ -1157,6 +1225,17 @@ class _ExpectedIncomeViewState extends State<ExpectedIncomeView> {
                 'El Palomar: sin disposición disponible con los límites configurados.',
               ),
           ],
+          const Divider(),
+          Wrap(
+            spacing: 24,
+            runSpacing: 6,
+            children: [
+              for (final type in ['EFECTIVO', 'FISCAL', 'MIXTO'])
+                _text(
+                  '${type == 'MIXTO' ? 'Por distribuir' : type}: ${_money(total.byType[type] ?? 0)}',
+                ),
+            ],
+          ),
         ],
       ),
     ),

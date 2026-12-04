@@ -310,6 +310,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Ver detalle operativo'));
+      await tester.tap(find.text('Ver detalle operativo'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Fecha de recepción'));
       await tester.tap(find.text('Fecha de recepción'));
       await tester.pumpAndSettle();

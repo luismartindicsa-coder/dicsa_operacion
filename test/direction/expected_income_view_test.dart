@@ -132,6 +132,16 @@ void main() {
           picture.dispose();
         });
       }
+      expect(find.text('Disponibilidad de material'), findsNothing);
+      final collections = find.text('Cobranza de la semana');
+      await tester.ensureVisible(collections);
+      await tester.tap(collections);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('F-18'), findsOneWidget);
+      expect(find.text('Cobros sujetos a embarque'), findsOneWidget);
+      await tester.ensureVisible(find.text('Ver detalle operativo'));
+      await tester.tap(find.text('Ver detalle operativo'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Cobranza de Ventas Mayoreo'));
       await tester.pumpAndSettle();
       if (Platform.environment['DICSA_INCOME_QA'] == '1') {
@@ -189,6 +199,9 @@ void main() {
         findsOneWidget,
       );
 
+      await tester.ensureVisible(find.text('Ver detalle operativo'));
+      await tester.tap(find.text('Ver detalle operativo'));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Configurar disposición'));
       await tester.tap(find.text('Configurar disposición'));
       await tester.pumpAndSettle();

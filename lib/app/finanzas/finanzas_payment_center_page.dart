@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'control/payment_control_view.dart';
 import 'package:flutter/material.dart';
 
 import '../auth/auth_access.dart';
@@ -24,10 +25,11 @@ import 'finanzas_provider_accounts_page.dart';
 import 'finanzas_theme.dart';
 
 enum _PaymentCenterMode {
-  presupuesto('Presupuesto'),
-  pendientes('Pendientes'),
-  reservas('Reservas protegidas'),
-  aprendizaje('Aprendizaje');
+  control('Control del presupuesto'),
+  presupuesto('Sugerencias de origen'),
+  pendientes('Referencias pendientes'),
+  reservas('Reservas anteriores'),
+  aprendizaje('Historial anterior');
 
   final String label;
   const _PaymentCenterMode(this.label);
@@ -286,7 +288,8 @@ class _FinanzasPaymentCenterPageState extends State<FinanzasPaymentCenterPage> {
   bool _loading = true;
   bool _canReturnToDirection = false;
   bool _canAccessComprasArea = false;
-  _PaymentCenterMode _activeMode = _PaymentCenterMode.presupuesto;
+  _PaymentCenterMode _activeMode = _PaymentCenterMode.control;
+  FinanzasPaymentCenterOperationalItem? _controlIncoming;
   List<FinanzasPaymentCenterOperationalItem> _items =
       const <FinanzasPaymentCenterOperationalItem>[];
   List<FinanzasPaymentLearningRecord> _learningLogs =
@@ -752,65 +755,11 @@ class _FinanzasPaymentCenterPageState extends State<FinanzasPaymentCenterPage> {
   Future<void> _openBankExecutionForRow(
     FinanzasPaymentCenterOperationalItem row,
   ) async {
-    if (!mounted) return;
-    final preset = _buildBankLaunchPreset(row);
-    await Navigator.of(context).pushReplacement(
-      appPageRoute(
-        page: FinanzasBankAccountsPage(instantOpen: true, launchPreset: preset),
-      ),
-    );
-  }
-
-  FinanzasBankMovementLaunchPreset? _buildBankLaunchPreset(
-    FinanzasPaymentCenterOperationalItem row,
-  ) {
-    if (row.itemType == 'Pago fijo' && row.linkedFixedPaymentId != null) {
-      return FinanzasBankMovementLaunchPreset(
-        sourceType: 'PAGO_FIJO',
-        linkedFixedPaymentId: row.linkedFixedPaymentId,
-        company: row.targetCompany,
-        branch: row.targetBranch,
-        counterpartyName: row.providerName,
-        counterpartyCompanyId: row.providerId,
-        category: 'GASTOS OPERATIVOS',
-        reference: row.sourceLabel,
-        comment: row.recommendation,
-        creditAmount: 0,
-        debitAmount: row.executionAmount > 0
-            ? row.executionAmount
-            : row.amountSuggested,
-      );
-    }
-    if (row.itemType == 'Factura' && row.linkedInvoiceId != null) {
-      return FinanzasBankMovementLaunchPreset(
-        sourceType: 'COMPRA_FACTURA',
-        linkedSupplierInvoiceId: row.linkedInvoiceId,
-        company: row.targetCompany,
-        branch: row.targetBranch,
-        counterpartyName: row.providerName,
-        counterpartyCompanyId: row.providerId,
-        category: 'COMPRA DE MATERIAL',
-        reference: row.sourceLabel,
-        comment: row.recommendation,
-        creditAmount: 0,
-        debitAmount: row.executionAmount,
-      );
-    }
-    if (row.itemType == 'Convenio' || row.itemType == 'Saldo general') {
-      return FinanzasBankMovementLaunchPreset(
-        sourceType: 'MANUAL',
-        company: row.targetCompany,
-        branch: row.targetBranch,
-        counterpartyName: row.providerName,
-        counterpartyCompanyId: row.providerId,
-        category: 'COMPRA DE MATERIAL',
-        reference: row.sourceLabel,
-        comment: row.recommendation,
-        creditAmount: 0,
-        debitAmount: row.executionAmount,
-      );
-    }
-    return null;
+    // Import a reference into the isolated control. No bank launch preset.
+    setState(() {
+      _controlIncoming = row;
+      _activeMode = _PaymentCenterMode.control;
+    });
   }
 
   void _handleNavigationAction(String label) {
@@ -983,6 +932,8 @@ class _FinanzasPaymentCenterPageState extends State<FinanzasPaymentCenterPage> {
 
     List<Widget> buildMetricCards(double cardWidth) {
       switch (_activeMode) {
+        case _PaymentCenterMode.control:
+          return const <Widget>[];
         case _PaymentCenterMode.presupuesto:
           final mustPayTone = budgetMinimumToday > 0.009
               ? kFinanzasCoral
@@ -1346,6 +1297,11 @@ class _FinanzasPaymentCenterPageState extends State<FinanzasPaymentCenterPage> {
                                   const SizedBox(height: 18),
                                   Expanded(
                                     child: switch (_activeMode) {
+                                      _PaymentCenterMode.control =>
+                                        PaymentControlView(
+                                          references: _items,
+                                          incoming: _controlIncoming,
+                                        ),
                                       _PaymentCenterMode.presupuesto =>
                                         budgetToday == null ||
                                                 _budgetWeek == null
@@ -5194,12 +5150,7 @@ class _PaymentCenterCompactCard extends StatelessWidget {
                   tone: kFinanzasCoral,
                 ),
                 icon: const Icon(Icons.account_balance_outlined, size: 18),
-                label: Text(switch (row.executionDecision) {
-                  FinanzasPaymentCenterExecutionDecision.pagarCompleto =>
-                    'Pagar',
-                  FinanzasPaymentCenterExecutionDecision.abonar => 'Abonar',
-                  FinanzasPaymentCenterExecutionDecision.esperar => 'Revisar',
-                }),
+                label: const Text('Llevar al control'),
               ),
             ],
           ),
