@@ -167,6 +167,22 @@ void main() {
       await tester.pumpWidget(RepaintBoundary(key: key, child: app(repo)));
       await tester.pumpAndSettle();
       expect(tester.takeException(), null);
+      expect(find.text('Pagos programados'), findsOneWidget);
+      expect(find.text('Consultar Finanzas'), findsNothing);
+      await tester.tap(find.text('Ver disponibilidad y proyección'));
+      await tester.pumpAndSettle();
+      expect(find.text('Disponibilidad por ubicación'), findsOneWidget);
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cerrar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Más opciones'));
+      await tester.pumpAndSettle();
+      expect(find.text('Consultar Finanzas'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(repo.writes, 0);
+      expect(tester.takeException(), null);
       if (size.width == 1440 &&
           Platform.environment['DICSA_CONTROL_SCREENSHOT'] != null) {
         await tester.runAsync(() async {

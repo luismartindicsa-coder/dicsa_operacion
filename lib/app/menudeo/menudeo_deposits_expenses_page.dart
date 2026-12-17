@@ -38,11 +38,14 @@ import 'menudeo_navigation.dart';
 class MenudeoDepositsExpensesPage extends StatefulWidget {
   final bool instantOpen;
   final String? initialVoucherId;
+  @visibleForTesting
+  final Future<void> Function(String path)? openVoucherPdf;
 
   const MenudeoDepositsExpensesPage({
     super.key,
     this.instantOpen = false,
     this.initialVoucherId,
+    this.openVoucherPdf,
   });
 
   @override
@@ -477,7 +480,10 @@ Future<void> _openVoucherPdfFile(String path) async {
   }
 }
 
-Future<void> _openVoucherPdfForRecord({required _VoucherRecord record}) async {
+Future<void> _openVoucherPdfForRecord({
+  required _VoucherRecord record,
+  Future<void> Function(String path)? openPdf,
+}) async {
   final pdfBytes = await _buildVoucherPrintPdfBytes(record: record);
   final stamp = DateTime.now().millisecondsSinceEpoch;
   final folio = record.folio.trim().isEmpty ? 'voucher' : record.folio.trim();
@@ -486,7 +492,7 @@ Future<void> _openVoucherPdfForRecord({required _VoucherRecord record}) async {
     '${Directory.systemTemp.path}/menudeo_${record.type.name}_${safeFolio}_$stamp.pdf',
   );
   await file.writeAsBytes(pdfBytes, flush: true);
-  await _openVoucherPdfFile(file.path);
+  await (openPdf ?? _openVoucherPdfFile)(file.path);
 }
 
 class _LineItemDraft {
@@ -625,6 +631,7 @@ class _MenudeoDepositsExpensesPageState
   bool _suppressNextRowTap = false;
   bool _menuOpen = false;
   bool _loadingRows = true;
+  int _voucherLoadGeneration = 0;
   bool _exportingCsv = false;
   int _currentPage = 0;
   int _pageSize = 40;
@@ -710,8 +717,10 @@ class _MenudeoDepositsExpensesPageState
     }
   }
 
-  Future<void> _loadVouchers() async {
-    if (mounted) setState(() => _loadingRows = true);
+  Future<void> _loadVouchers({bool silent = false}) async {
+    if (!mounted) return;
+    final generation = ++_voucherLoadGeneration;
+    if (!silent) setState(() => _loadingRows = true);
     try {
       const voucherPageSize = 1000;
       final vouchers = <Map<String, dynamic>>[];
@@ -724,6 +733,7 @@ class _MenudeoDepositsExpensesPageState
             .order('folio_sort', ascending: true)
             .order('folio', ascending: true)
             .range(voucherOffset, voucherOffset + voucherPageSize - 1);
+        if (!mounted || generation != _voucherLoadGeneration) return;
         final batch = (voucherPage as List).cast<Map<String, dynamic>>();
         vouchers.addAll(batch);
         if (batch.length < voucherPageSize) break;
@@ -735,6 +745,7 @@ class _MenudeoDepositsExpensesPageState
           .select('source_id')
           .eq('is_verified', false)
           .eq('source_type', 'expense_voucher');
+      if (!mounted || generation != _voucherLoadGeneration) return;
 
       final pendingExpenseIds = (pendingExpenseRows as List)
           .cast<Map<String, dynamic>>()
@@ -757,6 +768,7 @@ class _MenudeoDepositsExpensesPageState
               )
               .inFilter('voucher_id', idBatch)
               .order('line_order');
+          if (!mounted || generation != _voucherLoadGeneration) return;
           for (final raw in (lineRows as List).cast<Map<String, dynamic>>()) {
             final voucherId = (raw['voucher_id'] ?? '').toString();
             if (voucherId.isEmpty) continue;
@@ -826,7 +838,7 @@ class _MenudeoDepositsExpensesPageState
           })
           .toList(growable: false);
 
-      if (!mounted) return;
+      if (!mounted || generation != _voucherLoadGeneration) return;
       setState(() {
         _rows
           ..clear()
@@ -835,14 +847,16 @@ class _MenudeoDepositsExpensesPageState
       });
       _scheduleInitialVoucherOpen();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _voucherLoadGeneration) return;
       setState(() {
-        _rows.clear();
+        if (!silent) _rows.clear();
         _loadingRows = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('No se pudo cargar depósitos y gastos: $error'),
+          content: Text(
+            'No se pudo ${silent ? 'actualizar' : 'cargar'} depósitos y gastos: $error',
+          ),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -1666,9 +1680,28 @@ class _MenudeoDepositsExpensesPageState
             positionLabel: index != null
                 ? '${currentPosition + 1} de ${editableEntries.length}'
                 : null,
+            onOpenPdf: (record) => _openVoucherPdfForRecord(
+              record: record,
+              openPdf: widget.openVoucherPdf,
+            ),
             onPersistRecord: (record) async {
               final saved = await _persistVoucher(record);
-              await _loadVouchers();
+              if (mounted) {
+                // The confirmed record contains everything needed by the PDF.
+                // Reloading all history (including sequential line batches)
+                // must not sit between saving this voucher and opening it.
+                setState(() {
+                  final savedIndex = _rows.indexWhere(
+                    (row) => row.id == saved.id,
+                  );
+                  if (savedIndex < 0) {
+                    _rows.add(saved);
+                  } else {
+                    _rows[savedIndex] = saved;
+                  }
+                });
+                unawaited(_loadVouchers(silent: true));
+              }
               return saved;
             },
           );
@@ -3082,6 +3115,7 @@ class _VoucherEditorDialog extends StatefulWidget {
   final bool canGoNext;
   final String? positionLabel;
   final Future<_VoucherRecord> Function(_VoucherRecord record) onPersistRecord;
+  final Future<void> Function(_VoucherRecord record) onOpenPdf;
 
   const _VoucherEditorDialog({
     required this.initial,
@@ -3091,6 +3125,7 @@ class _VoucherEditorDialog extends StatefulWidget {
     required this.companyOptions,
     required this.driverOptions,
     required this.onPersistRecord,
+    required this.onOpenPdf,
     this.canGoPrevious = false,
     this.canGoNext = false,
     this.positionLabel,
@@ -3390,11 +3425,11 @@ class _VoucherEditorDialogState extends State<_VoucherEditorDialog> {
 
   Future<void> _printSavedVoucher() async {
     final record = _buildDraftRecord();
-    if (record == null || !_draftPersisted || _printing) return;
+    if (record == null || !_draftPersisted || _saving || _printing) return;
     setState(() => _printing = true);
     try {
-      await _openVoucherPdfForRecord(
-        record: _VoucherRecord(
+      await widget.onOpenPdf(
+        _VoucherRecord(
           id: _persistedVoucherId,
           personCatalogId: record.personCatalogId,
           rubricCatalogId: record.rubricCatalogId,
@@ -3440,8 +3475,10 @@ class _VoucherEditorDialogState extends State<_VoucherEditorDialog> {
       return;
     }
     setState(() => _saving = true);
+    var persisted = false;
     try {
       final saved = await widget.onPersistRecord(draft);
+      persisted = true;
       if (!mounted) return;
       setState(() {
         _persistedVoucherId = saved.id;
@@ -3449,7 +3486,7 @@ class _VoucherEditorDialogState extends State<_VoucherEditorDialog> {
         _draftPersisted = true;
       });
       if (printAfterSave) {
-        await _openVoucherPdfForRecord(record: saved);
+        await widget.onOpenPdf(saved);
       }
       if (!mounted) return;
       if (closeAfterSave) {
@@ -3459,7 +3496,7 @@ class _VoucherEditorDialogState extends State<_VoucherEditorDialog> {
           SnackBar(
             content: Text(
               printAfterSave
-                  ? 'Voucher guardado y enviado a impresión.'
+                  ? 'Voucher guardado. PDF abierto para imprimir.'
                   : 'Voucher guardado.',
             ),
             behavior: SnackBarBehavior.floating,
@@ -3470,7 +3507,11 @@ class _VoucherEditorDialogState extends State<_VoucherEditorDialog> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('No se pudo guardar el voucher: $error'),
+          content: Text(
+            persisted
+                ? 'Voucher guardado, pero no se pudo abrir el PDF: $error'
+                : 'No se pudo guardar el voucher: $error',
+          ),
           behavior: SnackBarBehavior.floating,
         ),
       );

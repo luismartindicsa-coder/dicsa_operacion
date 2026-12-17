@@ -39,10 +39,12 @@ ThemeData _paymentCenterContractTheme(BuildContext context) {
   final base = Theme.of(context);
   final tokens = AreaThemeScope.of(context);
   final colorScheme = base.colorScheme.copyWith(
+    brightness: Brightness.dark,
     primary: tokens.primaryStrong,
     secondary: tokens.primary,
     surface: tokens.surfaceTint,
     onSurface: tokens.onGlass,
+    onSurfaceVariant: kFinanzasMutedInk,
   );
   final border = OutlineInputBorder(
     borderRadius: BorderRadius.circular(18),
@@ -50,6 +52,16 @@ ThemeData _paymentCenterContractTheme(BuildContext context) {
   );
   return base.copyWith(
     colorScheme: colorScheme,
+    textTheme: base.textTheme.apply(
+      bodyColor: tokens.onGlass,
+      displayColor: tokens.onGlass,
+    ),
+    primaryTextTheme: base.primaryTextTheme.apply(
+      bodyColor: tokens.onGlass,
+      displayColor: tokens.onGlass,
+    ),
+    canvasColor: kFinanzasDialogSurface,
+    disabledColor: kFinanzasSubtleInk,
     scaffoldBackgroundColor: Colors.transparent,
     splashColor: tokens.primaryStrong.withValues(alpha: 0.12),
     highlightColor: tokens.primaryStrong.withValues(alpha: 0.08),

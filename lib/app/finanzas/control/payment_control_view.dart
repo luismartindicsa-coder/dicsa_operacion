@@ -11,6 +11,7 @@ import '../finanzas_payment_center_budget_models.dart';
 import '../finanzas_payment_center_budget_loader.dart';
 import '../finanzas_payment_center_budget_engine.dart';
 import 'payment_control_model.dart';
+import 'payment_control_pdf.dart';
 import 'payment_control_repository.dart';
 
 /// Hybrid Centro de pagos surface; reuses its cards and auxiliary dialog
@@ -160,6 +161,10 @@ class _PaymentControlViewState extends State<PaymentControlView> {
       final tokens = AreaThemeScope.of(context);
       final route = DialogRoute<T>(
         context: context,
+        themes: InheritedTheme.capture(
+          from: context,
+          to: Navigator.of(context, rootNavigator: true).context,
+        ),
         builder: (c) => AreaThemeScope(
           tokens: tokens,
           child: ContractDialogShell(
@@ -912,6 +917,37 @@ class _PaymentControlViewState extends State<PaymentControlView> {
     }
   }
 
+  Future<void> exportAgendaPdf() async {
+    final current = plan;
+    if (current == null || busy) return;
+    final range = bounds;
+    setState(() => busy = true);
+    editing = true;
+    try {
+      final bytes = await buildPaymentAgendaPdf(
+        plan: current,
+        start: range.$1,
+        end: range.$2,
+        cutoff: controlDate(DateTime.now()),
+        search: search,
+      );
+      final path = await saveBytesAs(
+        bytes: bytes,
+        suggestedFileName: 'Agenda_DICSA_${range.$1}_${range.$2}.pdf',
+        dialogTitle: 'Guardar agenda PDF para imprimir',
+        throwOnPickerError: true,
+      );
+      if (path != null) {
+        message('Agenda guardada en $path. Abre el PDF para imprimir.');
+      }
+    } catch (e) {
+      message('No se pudo guardar la agenda PDF: $e');
+    } finally {
+      editing = false;
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> export() async {
     editing = true;
     try {
@@ -1005,54 +1041,86 @@ class _PaymentControlViewState extends State<PaymentControlView> {
         Wrap(
           spacing: 8,
           runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            OutlinedButton(
-              onPressed: busy ? null : () => setup(create: true),
-              child: const Text('Nuevo presupuesto'),
-            ),
-            OutlinedButton(
-              onPressed: busy ? null : () => seed(),
-              child: const Text('Cargar reporte 2027'),
-            ),
-            OutlinedButton(
-              onPressed: busy ? null : () => seed('2026'),
-              child: const Text('Cargar cierre diciembre'),
-            ),
-            if (p != null) ...[
-              OutlinedButton(
-                onPressed: busy ? null : () => setup(),
-                child: const Text('Saldos y piso'),
-              ),
-              OutlinedButton(
+            if (p != null)
+              FilledButton.icon(
                 onPressed: busy ? null : () => edit(),
-                child: const Text('Agregar partida'),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Agregar partida'),
               ),
-              OutlinedButton(
-                onPressed: busy ? null : sources,
-                child: const Text('Consultar Finanzas'),
-              ),
-              OutlinedButton(
-                onPressed: busy ? null : incomeReferences,
-                child: const Text('Consultar cobranza'),
-              ),
-              OutlinedButton(
-                onPressed: busy ? null : transfer,
-                child: const Text('Traspaso interno'),
-              ),
-              OutlinedButton(
-                onPressed: busy ? null : history,
-                child: const Text('Historial'),
-              ),
-              OutlinedButton(
-                onPressed: busy ? null : export,
-                child: const Text('Exportar'),
-              ),
-              if (p.status == 'BORRADOR')
-                FilledButton(
-                  onPressed: busy ? null : approve,
-                  child: const Text('Fijar base'),
+            if (p != null)
+              OutlinedButton.icon(
+                onPressed: busy ? null : () => setup(),
+                icon: const Icon(
+                  Icons.account_balance_wallet_outlined,
+                  size: 18,
                 ),
-            ],
+                label: Text(
+                  p.openingComplete
+                      ? 'Actualizar saldos'
+                      : 'Capturar saldos iniciales',
+                ),
+              ),
+            if (p != null)
+              OutlinedButton.icon(
+                onPressed: busy ? null : exportAgendaPdf,
+                icon: const Icon(Icons.print_outlined, size: 18),
+                label: const Text('Agenda PDF'),
+              ),
+            PopupMenuButton<VoidCallback>(
+              enabled: !busy,
+              tooltip: 'Opciones del presupuesto',
+              onSelected: (action) => action(),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: () => setup(create: true),
+                  child: const Text('Nuevo presupuesto'),
+                ),
+                if (!plans.any((x) => x.id == 'reporte-dicsa-2027-20261203'))
+                  PopupMenuItem(
+                    value: () => seed(),
+                    child: const Text('Cargar reporte 2027'),
+                  ),
+                if (!plans.any((x) => x.id == 'reporte-dicsa-diciembre-2026'))
+                  PopupMenuItem(
+                    value: () => seed('2026'),
+                    child: const Text('Cargar cierre diciembre'),
+                  ),
+                if (p != null) ...[
+                  PopupMenuItem(
+                    value: sources,
+                    child: const Text('Consultar Finanzas'),
+                  ),
+                  PopupMenuItem(
+                    value: incomeReferences,
+                    child: const Text('Consultar cobranza'),
+                  ),
+                  PopupMenuItem(
+                    value: transfer,
+                    child: const Text('Traspaso interno'),
+                  ),
+                  PopupMenuItem(value: history, child: const Text('Historial')),
+                  PopupMenuItem(value: export, child: const Text('Exportar')),
+                  if (p.status == 'BORRADOR')
+                    PopupMenuItem(
+                      value: approve,
+                      child: const Text('Fijar base del presupuesto'),
+                    ),
+                ],
+              ],
+              child: const Padding(
+                padding: EdgeInsets.all(12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.more_horiz),
+                    SizedBox(width: 8),
+                    Text('Más opciones'),
+                  ],
+                ),
+              ),
+            ),
           ],
         ),
         if (error != null)
@@ -1108,52 +1176,164 @@ class _PaymentControlViewState extends State<PaymentControlView> {
               ),
             ],
           ),
-          Text(
-            'Control interno · ${range.$1} a ${range.$2} · versión ${p.revision}. Ninguna acción modifica otras áreas.',
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth < 650
+                  ? (constraints.maxWidth - 8) / 2
+                  : (constraints.maxWidth - 16) / 3;
+              Widget metric(String title, String value, String hint) =>
+                  SizedBox(
+                    width: width,
+                    child: ContractGlassCard(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(title),
+                          Text(
+                            value,
+                            style: const TextStyle(
+                              fontSize: 23,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            hint,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  metric(
+                    'Pagos programados',
+                    money(sum(all, 'PAGO')),
+                    'Total del periodo seleccionado',
+                  ),
+                  metric(
+                    'Cobros previstos',
+                    money(sum(all, 'COBRO')),
+                    'Incluye metas; no es dinero disponible',
+                  ),
+                  metric(
+                    'Resguardo programado',
+                    money(
+                      p.entries
+                          .where((e) => e.kind == 'PAGO')
+                          .fold<int>(
+                            0,
+                            (s, e) =>
+                                s +
+                                e.funding
+                                    .where(
+                                      (f) =>
+                                          (f['date'] as String).compareTo(
+                                                range.$1,
+                                              ) >=
+                                              0 &&
+                                          (f['date'] as String).compareTo(
+                                                range.$2,
+                                              ) <=
+                                              0,
+                                    )
+                                    .fold<int>(
+                                      0,
+                                      (s, f) => s + cents(f['amount']),
+                                    ),
+                          ),
+                    ),
+                    'Para pagos actuales y futuros; no se suma al gasto',
+                  ),
+                ],
+              );
+            },
           ),
-          if (p.notes.isNotEmpty)
-            Text(p.notes, maxLines: 2, overflow: TextOverflow.ellipsis),
-          if (!p.openingComplete)
-            const Text(
-              'Faltan saldos iniciales verificados: no se puede confirmar cobertura.',
-            ),
-          if (p.entries.any((e) => e.channel == 'POR_ASIGNAR'))
-            const Text(
-              'Hay partidas sin ubicación asignada; la cobertura por cuenta está incompleta.',
-            ),
           Wrap(
             spacing: 12,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('Pagos previstos: ${money(sum(all, 'PAGO'))}'),
-              Text('Cobros previstos: ${money(sum(all, 'COBRO'))}'),
-              if (p.status == 'APROBADO')
-                Text(
-                  'Ajuste sobre tope base: ${money(sum(all, 'PAGO') - sum(base, 'PAGO'))}',
+              Text('${range.$1} al ${range.$2}'),
+              if (!p.openingComplete)
+                const Text(
+                  'Captura los saldos para saber cuánto tienes disponible.',
                 ),
-              Text(
-                'Pagos registrados (por fecha real): ${money(p.entries.where((e) => e.kind == 'PAGO').fold(0, (s, e) => s + e.events.where((v) => v['type'] == 'REAL' && (v['date'] as String).compareTo(range.$1) >= 0 && (v['date'] as String).compareTo(range.$2) <= 0).fold<int>(0, (s, v) => s + cents(v['amount']))))}',
+              TextButton.icon(
+                icon: const Icon(Icons.account_balance_outlined, size: 18),
+                label: const Text('Ver disponibilidad y proyección'),
+                onPressed: () => modal<void>(
+                  StatefulBuilder(
+                    builder: (context, refresh) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Disponibilidad por ubicación',
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (!p.openingComplete)
+                          const Text(
+                            'Faltan saldos iniciales verificados. No se puede confirmar cobertura.',
+                          ),
+                        if (p.entries.any((e) => e.channel == 'POR_ASIGNAR'))
+                          const Text(
+                            'Hay partidas pendientes de asignar a banco, bóveda o caja.',
+                          ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text(
+                            'Incluir metas y préstamos por confirmar',
+                          ),
+                          subtitle: const Text(
+                            'Sólo para simular. No aumenta el dinero disponible.',
+                          ),
+                          value: targets,
+                          onChanged: (v) {
+                            setState(() => targets = v);
+                            refresh(() {});
+                          },
+                        ),
+                        if (p.openingComplete)
+                          Text(firstShortfall(p, today, range.$2)),
+                        Wrap(
+                          spacing: 16,
+                          runSpacing: 6,
+                          children: [
+                            for (final k in ['BANCO', 'BOVEDA', 'CAJA'])
+                              Text(
+                                '$k · saldo de control ${p.opening[k] == null ? 'sin saldo' : money(p.actualCash(k, today))} · apartado ${money(p.held(k, today))} · libre ${p.opening[k] == null ? 'sin validar' : money(p.free(k, today))}\nLibre proyectado al cierre (tras reservas y piso): ${p.opening[k] == null ? 'sin validar' : money(p.projectedFree(k, today, range.$2, targets: targets))}',
+                              ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 16),
+                        if (p.notes.isNotEmpty) Text(p.notes),
+                        Text(
+                          'Versión ${p.revision}. Los registros sólo afectan este control.',
+                        ),
+                        if (p.status == 'APROBADO')
+                          Text(
+                            'Ajuste sobre tope base: ${money(sum(all, 'PAGO') - sum(base, 'PAGO'))}',
+                          ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: const Text('Cerrar'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
-            ],
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            title: const Text('Simular también metas y recursos condicionados'),
-            subtitle: const Text(
-              'La simulación no aumenta el saldo real ni permite apartar dinero inexistente.',
-            ),
-            value: targets,
-            onChanged: (v) => setState(() => targets = v),
-          ),
-          if (p.openingComplete) Text(firstShortfall(p, today, range.$2)),
-          Wrap(
-            spacing: 16,
-            runSpacing: 6,
-            children: [
-              for (final k in ['BANCO', 'BOVEDA', 'CAJA'])
-                Text(
-                  '$k · saldo de control ${p.opening[k] == null ? 'sin saldo' : money(p.actualCash(k, today))} · apartado ${money(p.held(k, today))} · libre ${p.opening[k] == null ? 'sin validar' : money(p.free(k, today))}\nLibre proyectado al cierre (tras reservas y piso): ${p.opening[k] == null ? 'sin validar' : money(p.projectedFree(k, today, range.$2, targets: targets))}',
-                ),
             ],
           ),
           Wrap(
@@ -1251,7 +1431,15 @@ class _PaymentControlViewState extends State<PaymentControlView> {
                             Text(
                               'Apartar en este periodo: ${money(e.funding.where((f) => (f['date'] as String).compareTo(range.$1) >= 0 && (f['date'] as String).compareTo(range.$2) <= 0).fold<int>(0, (s, f) => s + cents(f['amount'])))}',
                             ),
-                          if (e.notes.isNotEmpty) Text(e.notes),
+                          if (e.notes.isNotEmpty)
+                            Tooltip(
+                              message: e.notes,
+                              child: Text(
+                                e.notes,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
                           Wrap(
                             spacing: 8,
                             children: [
